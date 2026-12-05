@@ -1,0 +1,305 @@
+asmrone-rs 项目实现清单
+================================================================
+
+0. 目标与范围
+----------------------------------------------------------------
+[x] 使用 reqwest 封装 asmr.one 公开 API（覆盖前端实际使用的全部 /api 端点）
+[x] 提供类型化 SDK：领域模型、错误类型、重试/超时/代理/镜像切换、认证与令牌缓存
+[x] 提供 CLI：登录、浏览、搜索、详情、音轨、下载、标签/社团/声优、播放列表、推荐、评论、投票
+[x] 通过 cargo check / test / clippy / fmt 验收门
+
+1. 架构设计
+----------------------------------------------------------------
+Workspace（分层，遵循 AGENTS.md 依赖方向 api -> service -> domain <- storage）：
+  Cargo.toml                     虚拟 workspace + [workspace.dependencies]
+  crates/asmrone-sdk/
+    src/lib.rs                   公共导出
+    src/error.rs                 thiserror 结构化错误 + Result 别名
+    src/config.rs                ClientConfig / Mirror 枚举 / 默认值
+    src/client.rs                reqwest 传输层：超时、重试、退避、限速、代理、令牌注入
+    src/query.rs                 查询参数构造器（精确控制 pageSize/withPlaylistStatus 等编码）
+    src/domain/                  纯模型（无 I/O）
+      mod.rs
+      common.rs                  Pagination / Paged / 枚举（SortField/SortDirection/Privacy/Progress/FileType）
+      work.rs                    Work / Circle / Va / Tag / TagI18n
+      track.rs                   TrackNode 树 + 扁平化 FileEntry
+      search.rs                  SearchKeyword 高级搜索语法构建（$tag:$ / $-tag:$ / $va:$ ...）
+      playlist.rs                Playlist / PlaylistMeta / PlaylistWorkPage
+    src/api/                     HTTP 端点封装（api 层）
+      mod.rs
+      auth.rs                    /auth/me (GET/POST) /auth/reg /change-password /reset-password /link-email
+      works.rs                   /works /workInfo/{id} /work/{id} /tracks/{id}?v=2
+      search.rs                  /search/{kw} (GET) / /search/ (POST)
+      taxonomy.rs                /tags /circles /vas（列表与详情）
+      playlists.rs               全部 /playlist/* 端点
+      reviews.rs                 /review GET/PUT/DELETE + 导出到播放列表
+      recommender.rs             /recommender/recommend-for-user /popular /item-neighbors /feedback
+      votes.rs                   /vote/vote-work-tag /attach-tags-to-work
+      media.rs                   /cover /media/stream /media/download /media/verify-workfile-hash
+      system.rs                  /health
+    src/auth.rs                  登录态：JWT 解析(exp)、内存令牌、令牌缓存文件（storage 层）
+    src/download.rs              递归音轨树 -> 文件清单；流式下载；Range 断点续传；封面
+    src/util.rs                  RJ/VJ/BJ 编号解析与格式化、字节/时长格式化
+    tests/                       集成测试（内置本地 TCP 假服务器，无外网）
+      download_transfer.rs       稳态传输不被总时限截断 / Range 续传 / 服务端忽略 Range
+  bins/asmrone-cli/
+    Cargo.toml
+    src/main.rs                  clap 入口 + tokio
+    src/cli.rs                   参数定义
+    src/config.rs                ~/.config/asmrone/config.toml + 环境变量 + 命令行覆盖
+    src/render.rs                表格/JSON 输出、进度条
+    src/commands/*.rs            各子命令实现
+
+2. 依赖选择（全部 workspace 统一版本）
+----------------------------------------------------------------
+[x] reqwest 0.12（rustls-tls, json, stream, gzip）
+[x] tokio（rt-multi-thread, macros, fs, io-util, sync, time）
+[x] serde / serde_json
+[x] thiserror（SDK 错误）/ anyhow（CLI 边界）
+[x] clap 4（derive）
+[x] tracing / tracing-subscriber（结构化日志）
+[x] url / uuid / base64 / toml / dirs / futures-util / globset / indicatif
+
+3. API 覆盖清单（实现项）
+----------------------------------------------------------------
+系统
+[x] GET  /api/health
+
+认证
+[x] GET  /api/auth/me            当前用户
+[x] POST /api/auth/me            登录（name/password -> token + recommenderUuid）
+[x] GET  /api/auth/reg           是否开放注册
+[x] POST /api/auth/reg           注册
+[x] POST /api/auth/change-password
+[x] POST /api/auth/reset-password/start
+[x] GET  /api/auth/reset-password/check/{verifyId}
+[x] POST /api/auth/reset-password/reset
+[x] POST /api/auth/link-email/link
+[x] GET  /api/auth/link-email/check/{verifyId}
+[x] POST /api/auth/link-email/unlink
+
+作品
+[x] GET  /api/works              （order/sort/page/pageSize/seed/subtitle）
+[x] POST /api/works              （带 localSubtitledWorks / withPlaylistStatus）
+[x] GET  /api/workInfo/{id}      公开元数据
+[x] GET  /api/work/{id}          登录态元数据（含 userRating/progress）
+[x] GET  /api/tracks/{id}?v=2    音轨树
+
+搜索
+[x] GET  /api/search/{keyword}
+[x] POST /api/search/            （长关键词或需要本地字幕过滤时）
+
+分类字典
+[x] GET  /api/tags/   /api/tags/{id}
+[x] GET  /api/circles/ /api/circles/{id}
+[x] GET  /api/vas/    /api/vas/{id}
+
+播放列表
+[x] GET  /api/playlist/get-playlists
+[x] GET  /api/playlist/get-playlist-metadata
+[x] GET  /api/playlist/get-playlist-works
+[x] POST /api/playlist/get-playlist-works-by-keyword
+[x] POST /api/playlist/create-playlist
+[x] POST /api/playlist/edit-playlist-metadata
+[x] POST /api/playlist/delete-playlist
+[x] POST /api/playlist/add-works-to-playlist
+[x] POST /api/playlist/remove-works-from-playlist
+[x] POST /api/playlist/like-playlist
+[x] POST /api/playlist/remove-like-playlist
+[x] GET  /api/playlist/get-liked-status
+[x] GET  /api/playlist/get-default-mark-target-playlist
+[x] GET  /api/playlist/get-work-exist-status-in-my-playlists
+
+推荐
+[x] POST /api/recommender/recommend-for-user
+[x] POST /api/recommender/popular
+[x] POST /api/recommender/item-neighbors
+[x] POST /api/recommender/feedback
+
+评论与投票
+[x] GET    /api/review
+[x] PUT    /api/review
+[x] DELETE /api/review
+[x] POST   /api/review/export-review-works-to-playlist
+[x] POST   /api/vote/vote-work-tag
+[x] POST   /api/vote/attach-tags-to-work
+
+媒体
+[x] GET  /api/cover/{id}.jpg?type=main|sam|240x240
+[x] GET  /api/media/stream/{hash}?token=
+[x] GET  /api/media/download/{hash}?token=&action=download
+[x] POST /api/media/verify-workfile-hash
+
+4. CLI 命令清单
+----------------------------------------------------------------
+全局：--base-url --token --config --proxy --timeout --retries --json -v
+[x] login / logout / whoami
+[x] health
+[x] works（浏览，排序/分页）
+[x] search <keyword>（支持高级语法，--page/--order/--sort）
+[x] work <id>（详情；--tracks 附带音轨树）
+[x] tracks <id>（音轨树）
+[x] download <id...>（--output/--overwrite/--cover/--include/--exclude/--flatten/--concurrency/--no-resume）
+[x] tags list|show <tags|circles|vas> [id]（字典类型是子命令参数）
+[x] playlist list/show/create/delete/add/remove/like/unlike
+[x] recommend for-user|popular|similar <id>
+[x] review list/set/delete
+[x] vote <work-id> <tag-id> --up|--down
+[x] cover <id> --kind main|sam|thumb --output <file>
+
+5. 质量与验收
+----------------------------------------------------------------
+[x] 单元测试：高级搜索语法、RJ 编号解析、查询参数编码、分页边界、令牌 JWT 解析
+[x] cargo check --workspace --all-targets
+[x] cargo test --workspace
+[x] cargo clippy --workspace --all-targets --all-features -- -D warnings
+[x] cargo fmt --all -- --check
+[x] 无 unwrap/expect 于生产路径；错误显式传播
+[x] 不打印密码/令牌；日志使用 tracing
+[x] RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace（文档内链无失效）
+[x] cargo build --release 产出 target/release/asmrone（4.4 MB）
+
+6. 里程碑顺序（全部完成）
+----------------------------------------------------------------
+M1 workspace 骨架 + 依赖 + 错误/配置/客户端
+M2 domain 模型 + 查询参数 + 认证令牌缓存
+M3 api 层全端点封装
+M4 download 模块（流式 + 断点续传 + 过滤）
+M5 CLI 全命令 + 输出渲染
+M6 测试、clippy、fmt 收尾
+
+7. 真实端到端验证发现并修复的缺陷
+----------------------------------------------------------------
+[x] /api/health 返回纯文本 OK：新增 get_text，兼容纯文本与 JSON
+[x] 标签/社团/声优详情无 count：补全 /tags|circles|vas/{id}/works 子路由，用 pagination.total_count
+[x] 声优详情对 UUID 返回 400：改用子路由，名称从返回作品中提取
+[x] 断点续传统计虚高：拆分 progress（磁盘字节）与 transferred（本次传输）
+[x] 416 未处理：服务端认为已完成时直接落盘跳过
+[x] .part 已达预期大小仍重传：提前判定并跳过
+[x] 匿名 recommend similar 返回空无提示：追加登录态说明
+[x] 下载失败原因不可见：FileFailed 事件同时写入 stderr
+[x] 大文件被 60s 总时限截断（根因）：reqwest .timeout() 覆盖整个响应体传输，
+    改为客户端级 read_timeout（仅空闲超时），JSON 调用在 execute 内按请求重加总时限，
+    流式下载不再受总时限约束；传输中途断流按已写入字节自动 Range 续传重试
+
+8. 离线回归测试（不依赖网络）
+----------------------------------------------------------------
+[x] tests/download_transfer.rs：内置本地 TCP 假服务器，锁定三项传输行为
+    - steady_transfer_outlives_per_request_deadline：稳态分块传输时长超过客户端
+      timeout 仍完整落盘（防「总时限截断大文件」回归）
+    - resumes_partial_file_with_range：.part 预置 1000 字节，服务端回 206，
+      仅 4000 字节计入 transferred，请求携带 Range: bytes=1000-
+    - restarts_when_server_ignores_range：服务端忽略 Range 回 200，
+      丢弃陈旧前缀重新拉全量，最终内容与源一致
+[x] cargo test --workspace：44 项全部通过（41 单元 + 3 集成）
+[x] cargo fmt --all / clippy -D warnings 均无告警
+
+9. 本轮补充实测（全部通过）
+----------------------------------------------------------------
+[x] 全部 SortOrder 取值逐个打点：rating 服务端返回空列表（total=0），其余 10 项
+    均 200 且 total=62978；rate_average_2dp 正常返回按评分排序结果
+[x] POST /api/works、POST /api/search/（JSON body 分页）：均 200 并返回 works
+[x] /api/media/stream/{work}/{file}：200 且按 Range 返回 1024 字节
+[x] /api/media/download/{work}/{file}：302 重定向（与实现一致，跟随跳转）
+[x] /api/workInfo/{id}、/api/work/{id}、/api/tags/、/api/circles/、/api/vas/：均 200
+[x] /api/media/verify-workfile-hash：带 UA + processorName 时 200 {"result":false}，
+    缺字段才 400，SDK 实现正确
+[x] 三个镜像 mirror-100/200/300 的 health：均返回 OK
+[x] cover --kind sam：落盘 4.2 KiB
+[x] download --include '*.txt'：5 下载 / 22 跳过 / 0 失败，仅 .txt 落盘
+[x] download --flatten：目录结构按预期压平
+[x] works --json：works=2、pagination.totalCount=62978
+[x] tags show circles/vas：社团与声优详情均可解析（va 需真实 UUID，伪 UUID 会明确报错）
+
+10. 登录态端到端验证（真实账号，2026-12-05）
+----------------------------------------------------------------
+[x] login / whoami：登录成功，令牌缓存于 ~/.config/asmrone/tokens.json
+[x] auth/me：loggedIn=true、group=user、recommenderUuid 正常返回
+[x] recommend for-user：319 works（真实个性化推荐）
+[x] recommend popular：POST 200，返回热门作品
+[x] recommend similar（item-neighbors）：POST 200 但 totalCount=0；
+    多个作品/关键词/带分页字段均如此，判定为服务端行为，非实现缺陷
+[x] review list / set（rating+progress+note）/ delete：完整闭环，
+    列表数量 1→2→1 与操作一致
+[x] vote up / down：均成功；不存在的 tag 返回 404 且信息明确
+[x] playlist create → add → show → remove → delete：完整闭环通过
+[x] playlist like 自己的列表：服务端返回 400 canNotLikeOwnPlaylist，
+    属正确策略；unlike 正常
+[x] auth/reg：200 {"reg":true}
+[x] reset-password/start（不存在的邮箱）：403 userNotFound（预期）
+[x] link-email/check（伪造 verifyId）：403 verifyIdExpired（预期）
+
+11. CLI 未暴露的 SDK 函数 live 测试（tests/live_authenticated.rs）
+----------------------------------------------------------------
+[x] 环境变量门控：无 ASMRONE_LIVE_TOKEN 时 4 个测试全部 skip，
+    离线 cargo test 仍为 0.00s 通过；有令牌时真实打 API
+[x] playlists_edit_and_reads：create → edit → metadata（改名生效）
+    → works → works_by_keyword → liked_status → work_exist_status
+    → default_mark_target → list(owned 含新列表) → delete → list(已消失)
+[x] reviews_export_and_attach_tags：update → export_to_playlist("rated")
+    → 导出列表含该作品 → attach_tags → delete
+    attach_tags 返回 400 vote.mustBindEmailFirst（账号未绑邮箱的服务端策略，
+    测试断言该错误码，证明请求已正确抵达端点）
+[x] recommender_and_search_variants：recommend_for_user、feedback、
+    search_plain、search_post、works::list_raw、works::list_post 全部成功
+[x] auth_helpers_respond：registration_status=true、
+    start_password_reset 与 check_email_link 的错误码均符合预期
+[x] 4/4 live 测试通过（20.4s）；fmt / clippy -D warnings / doc 均通过
+12. README 文档与实现一致性校验
+----------------------------------------------------------------
+[x] README.md 共 727 行，16 个一级章节，覆盖安装、快速开始、全局选项、
+    配置文件、全部 15 个顶层命令（login/logout/whoami/health/works/search/
+    work/tracks/download/cover/tags/playlist/recommend/review/vote）、
+    高级搜索语法、JSON 输出、镜像代理、SDK 用法、项目结构、开发测试、
+    已知服务端行为、常见问题；目录内 15 个锚点全部可解析
+[x] 文档内全部 SDK 代码片段抽取为临时 example 编译并运行通过
+    （最小示例 / 自定义客户端 / 会话 / 下载 / 错误处理 / 工具函数），
+    运行输出 1.2 MiB、1:02:05 与文档注释一致；校验后已删除临时文件
+[x] 修正三处示例输出：format_work_id(1400566)=RJ01400566、
+    format_bytes(1_234_567)=1.2 MiB、format_duration(3725)=1:02:05
+[x] 修正 works::info 与 works::detail 的表述：前者走 /workInfo/{id} 不带令牌，
+    后者走 /work/{id} 登录后自动附带 Bearer
+[x] 修正 playlist show --json 输出结构为 { playlist, works }
+[x] 逐条比对 CLI 参数默认值（--filter all|owned|liked 及 mine/favorite 别名、
+    --privacy private|known|public、--concurrency 4、vote --up/--down 互斥）
+[x] 二次校对（帮助输出 vs 文档 vs 源码）：
+    - 目录名/封面名统一为 8 位编号格式 RJxxxxxxxx（formatProductID 规则：
+      >1e8 原样、≥1e6 补 8 位、其余补 6 位）
+    - 补充 --privacy 的 shared 别名与数字 0/1/2；补充 --filter 的 mark 别名
+    - 补充 review list --filter 与 review set --progress 取值同源说明
+    - 补充 CoverKind 的 SDK 别名（detail/sample/thumbnail/240x240）
+    - 补充 SortOrder 的 Id/Nsfw/BetterRandom 仅 SDK 可用说明
+    - 修正 -v 默认级别为 warn
+    - 修正「11 个端点模块」为「10 个端点模块」（api/ 下实为 10 个）
+    - 修正 cli.rs 中 cover 默认文件名注释 RJxxxxxxx.<ext> → RJxxxxxxxx.jpg
+[x] 最终质量门：cargo fmt --check、clippy -D warnings、test --workspace 全通过
+[x] 三次校对（命令行为 vs 文档表述）：
+    - recommend popular 标注为可匿名调用；similar 未登录且结果为空时补充提示说明
+    - vote 补充「--up/--down 均不传时默认 upvote」的实际行为
+    - 复核 cover --help 默认文件名 `RJxxxxxxxx.jpg` 与 cli.rs 注释一致
+[x] 三次质量门：fmt --check / clippy -D warnings / test --workspace / doc -D warnings 全通过
+
+13. 无凭据时自动 guest 登录（默认 guest/guest）
+----------------------------------------------------------------
+[x] SDK：新增 GUEST_USERNAME / GUEST_PASSWORD 常量并自 lib.rs 导出；
+    Session::login_guest() 等价于 login("guest", "guest")，
+    复用既有的登录 + 令牌缓存 + JWT exp 提取流程，无新增 HTTP 逻辑
+[x] CLI：App::ensure_login() 在 client 无令牌时静默登录 guest 并缓存，
+    -v 级别记录 debug 日志；登录失败时提示可用 asmrone login 换自己的账号
+[x] 接入点：whoami、playlist 全部子命令、review 全部子命令、vote、
+    recommend for-user 调用 ensure_login()；
+    移除原先的 `not logged in; run asmrone login first` 与
+    `recommendations require a login` 硬编码报错
+[x] recommend similar 保持匿名可用（服务端对匿名返回空页），
+    提示语改为「该接口需要带收听历史的账号」
+[x] 令牌恢复优先级：--token > 配置文件记住的用户名 > 该镜像下的 guest 缓存
+    > 重新以 guest 登录；不会因镜像切换复活其他账号的令牌
+[x] logout 改为按当前令牌匹配缓存条目删除，避免误删同镜像下的 guest 会话
+[x] 新增单测：guest 常量取值、logout 按活跃令牌删条目（保留同镜像其他账号）
+[x] CLI --help 同步：whoami / playlist / review / vote / login / logout
+    的描述均标注 guest 账号回退行为
+[x] README 同步：特性表、快速开始、配置文件、认证章节、recommend 说明、
+    镜像说明、SDK 会话示例、常见问题（新增 guest 能力与账号优先级两问）
+[x] 质量门：cargo fmt --check / clippy -D warnings / test --workspace /
+    doc -D warnings 全部通过（43 个 SDK 单测 + 3 个 CLI 单测 +
+    3 个下载集成测试 + 4 个环境变量门控的 live 测试）

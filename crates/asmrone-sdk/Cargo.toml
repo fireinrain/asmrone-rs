@@ -1,0 +1,26 @@
+[package]
+name = "asmrone-sdk"
+description = "Typed async client for the asmr.one public API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["asmr", "asmr-one", "api", "client", "async"]
+categories = ["api-bindings", "asynchronous"]
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "net"] }
